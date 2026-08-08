@@ -6,13 +6,19 @@ This repo provides three actions:
 
 | Action | Usage | Description |
 |--------|-------|-------------|
-| **Hydrate** | `n1rna/ee-action@v1` | Generate env files from GitHub secrets + schema defaults |
+| **Hydrate** | `n1rna/ee-action/hydrate@v1` | Generate env files from GitHub secrets + schema defaults |
 | **Push** | `n1rna/ee-action/push@v1` | Push one environment's secrets to GitHub or Cloudflare |
 | **Sync** | `n1rna/ee-action/sync@v1` | Push **every** project/environment in a secrets repo to its origins |
 
+Every action is a named subfolder, addressed as `n1rna/ee-action/<action>@v1`.
+
+> **Migration (breaking):** the hydrate action moved from the repo root to
+> `hydrate/`. Update `uses: n1rna/ee-action@v1` → `uses: n1rna/ee-action/hydrate@v1`.
+> The bare `n1rna/ee-action@…` reference no longer resolves to an action.
+
 ---
 
-## Hydrate (`n1rna/ee-action@v1`)
+## Hydrate (`n1rna/ee-action/hydrate@v1`)
 
 Generate environment files from a bundled GitHub secret using `ee hydrate`.
 
@@ -20,7 +26,7 @@ Generate environment files from a bundled GitHub secret using `ee hydrate`.
 
 ```yaml
 - name: Prepare environment
-  uses: n1rna/ee-action@v1
+  uses: n1rna/ee-action/hydrate@v1
   with:
     environment: production
     config_path: .ee
@@ -237,7 +243,7 @@ steps:
   - uses: actions/checkout@v4
 
   - name: Prepare environment
-    uses: n1rna/ee-action@v1
+    uses: n1rna/ee-action/hydrate@v1
     with:
       environment: production
       config_path: .ee
