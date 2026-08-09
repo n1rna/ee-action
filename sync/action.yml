@@ -1,0 +1,189 @@
+name: 'ee sync'
+description: 'Discover every project in a secrets repo and push all environments to their configured origins using the ee CLI'
+
+inputs:
+  projects_dir:
+    description: 'Directory containing one subfolder per project, each with its own .ee file'
+    required: false
+    default: 'projects'
+  project:
+    description: 'Only sync this project subfolder (default: all projects)'
+    required: false
+    default: ''
+  dry_run:
+    description: 'Preview what would be pushed without executing'
+    required: false
+    default: 'false'
+  gh_token:
+    description: >-
+      GitHub token for gh CLI (required for GitHub origins). Must be a PAT or App
+      token with Secrets + Environments write on the TARGET repo — GITHUB_TOKEN
+      cannot write secrets to other repositories.
+    required: false
+    default: ''
+  cloudflare_api_token:
+    description: 'Cloudflare API token for wrangler (required for Cloudflare origins)'
+    required: false
+    default: ''
+  ee_version:
+    description: 'ee CLI version to download from releases'
+    required: false
+    default: 'latest'
+
+outputs:
+  pushed:
+    description: 'Number of (project, origin, environment) targets pushed successfully'
+    value: ${{ steps.sync.outputs.pushed }}
+  failed:
+    description: 'Number of targets that failed'
+    value: ${{ steps.sync.outputs.failed }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Install ee CLI
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        VERSION="${{ inputs.ee_version }}"
+
+        RAW_OS="$(uname -s)"
+        case "$RAW_OS" in
+          Linux*)   OS="linux" ;;
+          Darwin*)  OS="darwin" ;;
+          MINGW*|MSYS*|CYGWIN*) OS="windows" ;;
+          *)        echo "Unsupported OS: $RAW_OS" && exit 1 ;;
+        esac
+
+        ARCH="$(uname -m)"
+        case "$ARCH" in
+          x86_64)  ARCH="amd64" ;;
+          aarch64) ARCH="arm64" ;;
+        esac
+
+        EXE=""
+        if [ "$OS" = "windows" ]; then
+          EXE=".exe"
+        fi
+
+        ARCHIVE="ee-${OS}-${ARCH}${EXE}.tar.gz"
+
+        if [ "$VERSION" = "latest" ]; then
+          DOWNLOAD_URL="https://github.com/n1rna/ee-cli/releases/latest/download/${ARCHIVE}"
+        else
+          DOWNLOAD_URL="https://github.com/n1rna/ee-cli/releases/download/${VERSION}/${ARCHIVE}"
+        fi
+
+        INSTALL_DIR="$HOME/.ee/bin"
+        mkdir -p "$INSTALL_DIR"
+
+        echo "Downloading ee CLI from $DOWNLOAD_URL"
+        curl -fsSL -o "/tmp/${ARCHIVE}" "$DOWNLOAD_URL"
+        tar xzf "/tmp/${ARCHIVE}" -C "$INSTALL_DIR"
+        mv "$INSTALL_DIR/ee-${OS}-${ARCH}${EXE}" "$INSTALL_DIR/ee${EXE}"
+        chmod +x "$INSTALL_DIR/ee${EXE}"
+        rm -f "/tmp/${ARCHIVE}"
+
+        echo "$INSTALL_DIR" >> "$GITHUB_PATH"
+
+    - name: Install wrangler
+      if: inputs.cloudflare_api_token != ''
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! command -v wrangler &> /dev/null; then
+          echo "Installing wrangler..."
+          npm install -g wrangler
+        fi
+
+    - name: Sync secrets
+      id: sync
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.gh_token }}
+        CLOUDFLARE_API_TOKEN: ${{ inputs.cloudflare_api_token }}
+        PROJECTS_DIR: ${{ inputs.projects_dir }}
+        ONLY_PROJECT: ${{ inputs.project }}
+        DRY_RUN: ${{ inputs.dry_run }}
+      run: |
+        set -euo pipefail
+
+        command -v jq >/dev/null 2>&1 || { echo "::error::jq is required but not installed"; exit 1; }
+
+        push_flags="--quiet"
+        if [ "${DRY_RUN}" = "true" ]; then
+          push_flags="${push_flags} --dry-run"
+          echo "::notice::DRY RUN — no secrets will be written"
+        fi
+
+        pushed=0
+        failed=0
+        found_any=false
+
+        base="${PROJECTS_DIR%/}"
+        if [ ! -d "$base" ]; then
+          echo "::error::projects_dir '${base}' does not exist"
+          exit 1
+        fi
+
+        for dir in "$base"/*/; do
+          [ -f "${dir}.ee" ] || continue
+          name="$(basename "$dir")"
+          if [ -n "${ONLY_PROJECT}" ] && [ "$name" != "${ONLY_PROJECT}" ]; then
+            continue
+          fi
+          found_any=true
+
+          project="$(jq -r '.project // empty' "${dir}.ee")"
+          echo "::group::${project:-$name} (${dir})"
+
+          # Each origin names which environment's values to push through it.
+          # Precedence: explicit `sync_env` > origin `environment` field >
+          # the origin key with a `github_` / `cloudflare_` prefix stripped.
+          while IFS=$'\t' read -r origin env; do
+            [ -n "$origin" ] || continue
+            if [ -z "$env" ]; then
+              echo "::error::${project:-$name}: cannot determine environment for origin '${origin}' — add a 'sync_env' field to it in ${dir}.ee"
+              failed=$((failed + 1))
+              continue
+            fi
+            echo "-> ee push ${origin} ${env}"
+            if ( cd "$dir" && ee push "$origin" "$env" ${push_flags} ); then
+              pushed=$((pushed + 1))
+            else
+              echo "::error::${project:-$name}: push ${origin} ${env} failed"
+              failed=$((failed + 1))
+            fi
+          done < <(jq -r '
+            .origins // {} | to_entries[] |
+            [ .key,
+              ( .value.sync_env
+                // .value.environment
+                // ( if (.key | test("^(?:github|cloudflare)_"))
+                     then (.key | sub("^(?:github|cloudflare)_"; ""))
+                     else "" end )
+              )
+            ] | @tsv' "${dir}.ee")
+
+          echo "::endgroup::"
+        done
+
+        if [ "$found_any" = false ]; then
+          echo "::warning::No projects with a .ee file found under '${base}'"
+        fi
+
+        echo "pushed=${pushed}" >> "$GITHUB_OUTPUT"
+        echo "failed=${failed}" >> "$GITHUB_OUTPUT"
+
+        {
+          echo "### ee sync"
+          echo ""
+          echo "| Result | Count |"
+          echo "|--------|-------|"
+          echo "| Pushed | ${pushed} |"
+          echo "| Failed | ${failed} |"
+        } >> "$GITHUB_STEP_SUMMARY"
+
+        echo "Done: ${pushed} pushed, ${failed} failed"
+        [ "$failed" -eq 0 ]

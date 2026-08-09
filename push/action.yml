@@ -44,25 +44,42 @@ runs:
 
         VERSION="${{ inputs.ee_version }}"
 
-        OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+        RAW_OS="$(uname -s)"
+        case "$RAW_OS" in
+          Linux*)   OS="linux" ;;
+          Darwin*)  OS="darwin" ;;
+          MINGW*|MSYS*|CYGWIN*) OS="windows" ;;
+          *)        echo "Unsupported OS: $RAW_OS" && exit 1 ;;
+        esac
+
         ARCH="$(uname -m)"
         case "$ARCH" in
           x86_64)  ARCH="amd64" ;;
           aarch64) ARCH="arm64" ;;
         esac
 
+        EXE=""
+        if [ "$OS" = "windows" ]; then
+          EXE=".exe"
+        fi
+
+        ARCHIVE="ee-${OS}-${ARCH}${EXE}.tar.gz"
+
         if [ "$VERSION" = "latest" ]; then
-          DOWNLOAD_URL="https://github.com/n1rna/ee-cli/releases/latest/download/ee-${OS}-${ARCH}"
+          DOWNLOAD_URL="https://github.com/n1rna/ee-cli/releases/latest/download/${ARCHIVE}"
         else
-          DOWNLOAD_URL="https://github.com/n1rna/ee-cli/releases/download/${VERSION}/ee-${OS}-${ARCH}"
+          DOWNLOAD_URL="https://github.com/n1rna/ee-cli/releases/download/${VERSION}/${ARCHIVE}"
         fi
 
         INSTALL_DIR="$HOME/.ee/bin"
         mkdir -p "$INSTALL_DIR"
 
         echo "Downloading ee CLI from $DOWNLOAD_URL"
-        curl -fsSL -o "$INSTALL_DIR/ee" "$DOWNLOAD_URL"
-        chmod +x "$INSTALL_DIR/ee"
+        curl -fsSL -o "/tmp/${ARCHIVE}" "$DOWNLOAD_URL"
+        tar xzf "/tmp/${ARCHIVE}" -C "$INSTALL_DIR"
+        mv "$INSTALL_DIR/ee-${OS}-${ARCH}${EXE}" "$INSTALL_DIR/ee${EXE}"
+        chmod +x "$INSTALL_DIR/ee${EXE}"
+        rm -f "/tmp/${ARCHIVE}"
 
         echo "$INSTALL_DIR" >> "$GITHUB_PATH"
 
